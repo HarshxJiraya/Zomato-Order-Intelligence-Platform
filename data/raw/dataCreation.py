@@ -3,7 +3,7 @@ Run from the repository root:  python data/generate_data.py
 (writes data/*.csv and data/help_center.json, data/golden_set.json relative to the current directory).
 Requires: numpy, pandas.  Deterministic: seed 2026.
 """
-import json, os
+import json, os 
 import numpy as np
 import pandas as pd
 
