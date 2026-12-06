@@ -83,7 +83,7 @@ def build_features(df, freq_counts):
     rain_indicator = np.where(
         out["weather"].isna(),
         np.nan,
-        out["weather"].astype(str).isin(["rain", "heavy_rain"]).astype(float),
+        out["weather"].astype(str).isin(["rain", "heavy_rain"]).astype(float),#chaining
     )
     out["dist_x_rain"] = out["distance_km"].astype(float) * rain_indicator
 
@@ -106,7 +106,7 @@ def build_eta_preprocessor(drop_first=False):
         ]
     )
     categorical_transformer = Pipeline(
-        steps=[
+        steps=[ 
             ("imputer", SimpleImputer(strategy="most_frequent")),
             (
                 "onehot",
