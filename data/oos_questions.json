@@ -1,0 +1,34 @@
+[
+  {
+    "question": "Do you deliver to London or anywhere outside India?",
+    "domain": "near_domain"
+  },
+  {
+    "question": "What is the minimum tip percentage required for delivery riders?",
+    "domain": "near_domain"
+  },
+  {
+    "question": "Can I schedule a restaurant order three days in advance?",
+    "domain": "near_domain"
+  },
+  {
+    "question": "Does Gold membership include a complimentary birthday dessert?",
+    "domain": "near_domain"
+  },
+  {
+    "question": "What is the capital of France?",
+    "domain": "far_domain"
+  },
+  {
+    "question": "How do I solve a quadratic equation using the quadratic formula?",
+    "domain": "far_domain"
+  },
+  {
+    "question": "Who won the 2024 ICC Men's T20 World Cup?",
+    "domain": "far_domain"
+  },
+  {
+    "question": "What is the boiling point of water at sea level in Celsius?",
+    "domain": "far_domain"
+  }
+]

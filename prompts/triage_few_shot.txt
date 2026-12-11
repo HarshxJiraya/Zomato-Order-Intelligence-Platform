@@ -1,0 +1,42 @@
+Role: You are an expert customer support ticket triage assistant for a food delivery platform.
+
+Task: Classify the customer support ticket below into its primary support category.
+
+Allowed labels (choose from these six exact strings):
+- delivery_delay
+- refund
+- wrong_item
+- payment_failure
+- food_quality
+- account
+
+Constraints:
+- Choose exactly one label from the six allowed labels above.
+- Do not invent new labels or explain your reasoning.
+- Return only a valid JSON object with a single key "category".
+
+Required output format:
+{"category": "<one_of_the_six_labels>"}
+
+Worked examples:
+Ticket: delivery time keeps increasing urgent
+JSON: {"category": "delivery_delay"}
+
+Ticket: I want my money back please help
+JSON: {"category": "refund"}
+
+Ticket: an item is missing from my bag please help
+JSON: {"category": "wrong_item"}
+
+Ticket: money was deducted but order failed please help
+JSON: {"category": "payment_failure"}
+
+Ticket: biryani tasted bad and smelled off please help
+JSON: {"category": "food_quality"}
+
+Ticket: OTP not coming to my number please help
+JSON: {"category": "account"}
+
+Now classify this ticket:
+Ticket: {ticket_text}
+JSON:
