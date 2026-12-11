@@ -1,5 +1,11 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
-data/raw/
+.venv/
+venv/
+env/
+ENV/
 chroma_db/
+logs/
+logs/predictions.jsonl
+data/raw/
