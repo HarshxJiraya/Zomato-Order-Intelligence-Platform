@@ -13,6 +13,7 @@ End-to-end machine learning, retrieval-augmented support, and MLOps serving plat
 ## Repository Layout
 
 - `app/` — FastAPI application (`main.py`) and Part D assistant stack (`assistant.py`, `retrieval.py`, `triage.py`, `judge.py`, `llm.py`).
+- `frontend/` — React + Vite web dashboard (`src/App.jsx`) served at `/` by FastAPI in production.
 - `src/` — Reusable cleaning, feature engineering, and serving modules (`cleaning.py`, `features.py`, `serving.py`).
 - `guardrails/` — Input security/harmful-content guards (`input_guard.py`) and output PII/link sanitizer (`output_guard.py`).
 - `mlops/` — Release gates (`pipeline_gates.py`), structured monitoring (`monitoring.py`), and drift detection (`drift.py`).
@@ -82,10 +83,11 @@ PYTHONPATH=. python scripts/partE_responsible_ai.py
 ```bash
 pip install -r requirements.txt
 PYTHONPATH=. python scripts/partD_build_index.py
+cd frontend && npm install && npm run build && cd ..
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Verify liveness and inspect model metadata:
+Open `http://localhost:8000/` in a browser for the web UI, or verify liveness and inspect model metadata via CLI:
 ```bash
 curl http://localhost:8000/health
 curl http://localhost:8000/info

@@ -2,12 +2,14 @@
 
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 import time
 from typing import Any, Literal, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
@@ -119,9 +121,10 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
 
-@app.get("/")
-def root() -> dict:
-    """Return service welcome message and endpoint directory."""
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+def _welcome_payload() -> dict:
     return {
         "message": "Welcome to the Zomato Order Intelligence Platform API.",
         "endpoints": [
@@ -133,6 +136,22 @@ def root() -> dict:
             "/support/ask",
         ],
     }
+
+
+@app.get("/")
+def root(request: Request):
+    """Serve the built React UI to browsers or return API welcome JSON to API clients."""
+    accept = request.headers.get("accept", "")
+    index_file = FRONTEND_DIST_DIR / "index.html"
+    if "text/html" in accept and index_file.is_file():
+        return FileResponse(index_file)
+    return _welcome_payload()
+
+
+@app.get("/api")
+def api_root() -> dict:
+    """Return service welcome message and endpoint directory."""
+    return _welcome_payload()
 
 
 @app.get("/health")
@@ -398,4 +417,12 @@ def support_ask(payload: SupportAskRequest) -> SupportAskResponse:
         refused=False,
         sources=sources,
         guardrail_decisions=decisions,
+    )
+
+
+if (FRONTEND_DIST_DIR / "assets").is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(FRONTEND_DIST_DIR / "assets")),
+        name="frontend-assets",
     )

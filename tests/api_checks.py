@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -59,11 +60,21 @@ def main() -> None:
     offline_cancel = cancel_offline.predict_proba(complete_rows)[:, 1]
 
     with TestClient(app) as client:
-        # 1. GET /
+        # 1. GET / (API JSON) & optional built frontend UI check
         r_root = client.get("/")
         assert r_root.status_code == 200, f"GET / failed: {r_root.status_code}"
         assert "message" in r_root.json()
         print(f"[PASS] GET / -> 200 ({r_root.json()['message']})")
+
+        index_file = PROJECT_ROOT / "frontend" / "dist" / "index.html"
+        if index_file.is_file():
+            r_ui = client.get("/", headers={"Accept": "text/html"})
+            assert r_ui.status_code == 200 and '<div id="root"></div>' in r_ui.text
+            asset_match = re.search(r'(/assets/[^"\']+\.js)', r_ui.text)
+            assert asset_match, "Expected built JS bundle reference in index.html"
+            r_asset = client.get(asset_match.group(1))
+            assert r_asset.status_code == 200, f"Failed to serve UI asset {asset_match.group(1)}"
+            print(f"[PASS] GET / (Accept: text/html) -> 200 UI + asset {asset_match.group(1)}")
 
         # 2. GET /health
         r_health = client.get("/health")

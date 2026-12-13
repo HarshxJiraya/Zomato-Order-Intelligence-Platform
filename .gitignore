@@ -9,3 +9,5 @@ chroma_db/
 logs/
 logs/predictions.jsonl
 data/raw/
+frontend/node_modules/
+frontend/dist/

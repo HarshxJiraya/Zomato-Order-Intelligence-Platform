@@ -13,6 +13,8 @@ reports/
 docs/
 tests/
 experiments/
+frontend/node_modules/
+frontend/dist/
 data/train.csv
 data/test.csv
 data/train_imputed.csv
