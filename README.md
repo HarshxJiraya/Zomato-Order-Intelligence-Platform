@@ -1,3 +1,5 @@
+**Live App: [https://zomato-order-intelligence-platform.vercel.app/](https://zomato-order-intelligence-platform.vercel.app/)**
+
 # Zomato Order Intelligence Platform
 
 End-to-end machine learning, retrieval-augmented support, and MLOps serving platform built on synthetic Zomato-style delivery, restaurant, customer, support ticket, and help-center datasets.
