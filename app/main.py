@@ -170,7 +170,7 @@ def root(request: Request):
     accept = request.headers.get("accept", "")
     index_file = FRONTEND_DIST_DIR / "index.html"
     if "text/html" in accept and index_file.is_file():
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers={"Cache-Control": "no-store"})
     return _welcome_payload()
 
 
