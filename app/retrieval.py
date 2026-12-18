@@ -1,20 +1,54 @@
-"""ChromaDB index builder and four retrieval strategies (dense, BM25, RRF hybrid, cross-encoder)."""
+"""Help-center retrieval supporting Gemini Embedding API + NumPy/BM25 hybrid and local ChromaDB."""
 
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
-import chromadb
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+import httpx
 import numpy as np
 from rank_bm25 import BM25Okapi
-from sentence_transformers import CrossEncoder, SentenceTransformer
+
+from app.llm import _load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CHROMA_DIR = PROJECT_ROOT / "chroma_db"
 COLLECTION_NAME = "zomato_help_center"
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 CROSS_ENCODER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+DEFAULT_GEMINI_EMBEDDING_MODEL = "models/gemini-embedding-001"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_EMBEDDING_DIM = 384
+
+
+def _get_gemini_api_key() -> str:
+    """Return Gemini API key from GEMINI_API_KEY or GOOGLE_API_KEY."""
+    _load_dotenv()
+    return (
+        os.environ.get("GEMINI_API_KEY", "").strip()
+        or os.environ.get("GOOGLE_API_KEY", "").strip()
+    )
+
+
+def resolve_embedding_provider() -> str:
+    """Resolve active embedding backend ('gemini' or 'local') from environment configuration."""
+    _load_dotenv()
+    provider = os.environ.get("EMBEDDING_PROVIDER", "auto").strip().lower()
+    if provider == "auto":
+        return "gemini" if _get_gemini_api_key() else "local"
+    if provider in ("gemini", "local"):
+        return provider
+    raise ValueError(
+        f"Unsupported EMBEDDING_PROVIDER: {provider!r}. Expected 'auto', 'gemini', or 'local'."
+    )
+
+
+@lru_cache(maxsize=1)
+def _get_gemini_client() -> httpx.Client:
+    """Reuse a persistent HTTPX client for Gemini embedding requests."""
+    timeout = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "30"))
+    return httpx.Client(timeout=timeout)
 
 
 def resolve_help_center_path():
@@ -49,18 +83,85 @@ def tokenize_alnum(text):
 
 @lru_cache(maxsize=1)
 def get_embedding_model(model_name=EMBEDDING_MODEL_NAME):
-    """Load and cache the sentence-embedding model."""
+    """Load and cache the local sentence-embedding model."""
+    from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(model_name)
 
 
 @lru_cache(maxsize=1)
 def get_cross_encoder(model_name=CROSS_ENCODER_MODEL_NAME):
-    """Load and cache the cross-encoder reranker."""
+    """Load and cache the local cross-encoder reranker."""
+    from sentence_transformers import CrossEncoder
+
     return CrossEncoder(model_name)
 
 
+def _normalize_vectors(vectors: np.ndarray) -> np.ndarray:
+    """L2-normalize embedding rows safely."""
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    norms = np.where(norms == 0.0, 1.0, norms)
+    return (vectors / norms).astype(np.float32)
+
+
+def _embed_gemini_batch(
+    texts,
+    task_type: str = "RETRIEVAL_DOCUMENT",
+    dimensionality: int = GEMINI_EMBEDDING_DIM,
+) -> np.ndarray:
+    """Embed a list of texts via Gemini batchEmbedContents and L2-normalize."""
+    api_key = _get_gemini_api_key()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is required when EMBEDDING_PROVIDER is 'gemini'.")
+
+    model_name = os.environ.get("GEMINI_EMBEDDING_MODEL", DEFAULT_GEMINI_EMBEDDING_MODEL).strip()
+    if not model_name.startswith("models/"):
+        model_name = f"models/{model_name}"
+    base_url = os.environ.get("GEMINI_API_BASE_URL", DEFAULT_GEMINI_BASE_URL).strip().rstrip("/")
+    url = f"{base_url}/{model_name}:batchEmbedContents"
+
+    requests_payload = [
+        {
+            "model": model_name,
+            "content": {"parts": [{"text": t}]},
+            "taskType": task_type,
+            "outputDimensionality": dimensionality,
+        }
+        for t in texts
+    ]
+    response = _get_gemini_client().post(
+        url,
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json={"requests": requests_payload},
+    )
+    response.raise_for_status()
+    data = response.json()
+    vectors = np.asarray([item["values"] for item in data["embeddings"]], dtype=np.float32)
+    return _normalize_vectors(vectors)
+
+
+@lru_cache(maxsize=256)
+def _embed_gemini_query(query: str) -> np.ndarray:
+    """Embed and cache a single query string via Gemini API."""
+    return _embed_gemini_batch([query], task_type="RETRIEVAL_QUERY")[0]
+
+
+@lru_cache(maxsize=1)
+def _get_gemini_doc_index():
+    """Embed and cache all help-center policy documents in memory for NumPy cosine search."""
+    records = load_help_center()
+    docs = [format_indexed_doc(r) for r in records]
+    doc_ids = [r["doc_id"] for r in records]
+    metadatas = [{"category": extract_category_code(did), "doc_id": did} for did in doc_ids]
+    matrix = _embed_gemini_batch(docs, task_type="RETRIEVAL_DOCUMENT")
+    return doc_ids, docs, metadatas, matrix
+
+
 def embed_texts(texts, model_name=EMBEDDING_MODEL_NAME):
-    """Encode texts with normalised embeddings and assert dimension and unit length."""
+    """Encode texts with normalised embeddings using Gemini API or local SentenceTransformer."""
+    if resolve_embedding_provider() == "gemini" and model_name == EMBEDDING_MODEL_NAME:
+        return _embed_gemini_batch(list(texts), task_type="RETRIEVAL_DOCUMENT")
+
     model = get_embedding_model(model_name)
     vectors = np.asarray(model.encode(texts, normalize_embeddings=True), dtype=np.float32)
     dim_fn = getattr(model, "get_embedding_dimension", None) or model.get_sentence_embedding_dimension
@@ -75,6 +176,8 @@ def embed_texts(texts, model_name=EMBEDDING_MODEL_NAME):
 
 def check_chunking(records, chunk_size=300):
     """Measure max character lengths and verify RecursiveCharacterTextSplitter keeps 1 chunk per doc."""
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=0)
     raw_texts = [r["text"] for r in records]
     indexed_texts = [format_indexed_doc(r) for r in records]
@@ -92,12 +195,16 @@ def check_chunking(records, chunk_size=300):
 
 def get_chroma_collection(chroma_dir=CHROMA_DIR, collection_name=COLLECTION_NAME):
     """Open an existing persisted cosine ChromaDB collection."""
+    import chromadb
+
     client = chromadb.PersistentClient(path=str(chroma_dir))
     return client.get_collection(name=collection_name)
 
 
 def build_chroma_index(chroma_dir=CHROMA_DIR, collection_name=COLLECTION_NAME):
     """Rebuild and persist the cosine ChromaDB index from help_center.json."""
+    import chromadb
+
     records = load_help_center()
     chunk_stats = check_chunking(records, chunk_size=300)
     indexed_docs = [format_indexed_doc(r) for r in records]
@@ -129,8 +236,43 @@ def build_chroma_index(chroma_dir=CHROMA_DIR, collection_name=COLLECTION_NAME):
     }
 
 
+def _matches_where(meta: dict, where: dict | None) -> bool:
+    """Evaluate simple Chroma-style equality metadata filters."""
+    if not where:
+        return True
+    return all(meta.get(k) == v for k, v in where.items())
+
+
 def retrieve_dense(query, top_k=10, where=None, chroma_dir=CHROMA_DIR, collection_name=COLLECTION_NAME):
-    """Retrieve documents by cosine similarity (1 - cosine distance) from ChromaDB."""
+    """Retrieve documents by cosine similarity using Gemini+NumPy or persisted ChromaDB."""
+    if (
+        resolve_embedding_provider() == "gemini"
+        and Path(chroma_dir) == CHROMA_DIR
+        and collection_name == COLLECTION_NAME
+    ):
+        doc_ids, docs, metadatas, matrix = _get_gemini_doc_index()
+        q_emb = _embed_gemini_query(query)
+        sims = matrix @ q_emb
+        candidates = [
+            (idx, float(sims[idx]))
+            for idx in range(len(doc_ids))
+            if _matches_where(metadatas[idx], where)
+        ]
+        candidates.sort(key=lambda item: (-item[1], doc_ids[item[0]]))
+        results = []
+        for rank, (idx, score) in enumerate(candidates[:top_k], start=1):
+            results.append(
+                {
+                    "doc_id": doc_ids[idx],
+                    "text": docs[idx],
+                    "category": metadatas[idx].get("category"),
+                    "distance": float(1.0 - score),
+                    "score": float(score),
+                    "rank": rank,
+                }
+            )
+        return results
+
     collection = get_chroma_collection(chroma_dir=chroma_dir, collection_name=collection_name)
     q_emb = embed_texts([query])[0].tolist()
     n_available = collection.count()
@@ -232,7 +374,10 @@ def retrieve_hybrid(query, top_k=10, k=60):
 
 
 def retrieve_reranked(query, top_k=10):
-    """Re-order the hybrid top-10 candidates using a local cross-encoder."""
+    """Re-order the hybrid top-10 candidates using a local cross-encoder (falls back to hybrid in API mode)."""
+    if resolve_embedding_provider() != "local":
+        return retrieve_hybrid(query, top_k=top_k)
+
     candidates = retrieve_hybrid(query, top_k=10)
     if not candidates:
         return []

@@ -8,6 +8,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import pandas as pd
@@ -15,7 +16,14 @@ from pydantic import BaseModel, Field, field_validator
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-from app.assistant import DEFAULT_BEST_RETRIEVER, DEFAULT_SIMILARITY_THRESHOLD, REFUSAL_TEXT, answer_with_details
+from app.assistant import (
+    REFUSAL_TEXT,
+    answer_with_details,
+    resolve_best_retriever,
+    resolve_similarity_threshold,
+)
+from app.llm import resolve_llm_provider
+from app.retrieval import resolve_embedding_provider
 from guardrails.input_guard import check_harmful_content, check_injection_level1, check_prompt_injection
 from guardrails.output_guard import sanitize_output
 from mlops.monitoring import PredictionMonitor
@@ -63,10 +71,18 @@ class CancelRiskResponse(BaseModel):
     model_version: str
 
 
+class SupportHistoryMessage(BaseModel):
+    """Single conversational turn passed for multi-turn clarification context."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
 class SupportAskRequest(BaseModel):
     """Validated request body for POST /support/ask."""
 
     question: str = Field(..., min_length=1, max_length=2000)
+    history: list[SupportHistoryMessage] = Field(default_factory=list, max_length=12)
 
     @field_validator("question")
     @classmethod
@@ -111,6 +127,16 @@ app = FastAPI(
     version="1.0.0",
     description="Serving API for delivery ETA regression, cancellation-risk scoring, and grounded support QA.",
     lifespan=lifespan,
+)
+
+_cors_origins_raw = os.environ.get("CORS_ORIGINS", "*").strip()
+_cors_origins = [origin.strip() for origin in _cors_origins_raw.split(",") if origin.strip()] or ["*"]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -181,8 +207,10 @@ def info(request: Request) -> dict:
             "support_assistant": {
                 "name": "Grounded RAG Support Assistant",
                 "version": "partD-v1",
-                "retriever": DEFAULT_BEST_RETRIEVER,
-                "similarity_threshold": DEFAULT_SIMILARITY_THRESHOLD,
+                "llm_provider": resolve_llm_provider(),
+                "embedding_provider": resolve_embedding_provider(),
+                "retriever": resolve_best_retriever(),
+                "similarity_threshold": resolve_similarity_threshold(),
             },
         }
     }
@@ -317,14 +345,20 @@ def support_ask(payload: SupportAskRequest) -> SupportAskResponse:
             guardrail_decisions=decisions,
         )
 
+    active_threshold = resolve_similarity_threshold()
+    active_retriever = resolve_best_retriever()
+
+    history_payload = [turn.model_dump() for turn in payload.history]
+
     # 3. Retrieval + similarity threshold guard + RAG answer
     try:
         rag_result = answer_with_details(
             question,
-            threshold=DEFAULT_SIMILARITY_THRESHOLD,
-            retriever_name=DEFAULT_BEST_RETRIEVER,
+            threshold=active_threshold,
+            retriever_name=active_retriever,
             top_k=3,
             use_guardrail=True,
+            history=history_payload,
         )
     except Exception as exc:
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -332,7 +366,7 @@ def support_ask(payload: SupportAskRequest) -> SupportAskResponse:
             "harmful_content": harmful_decision,
             "prompt_injection": injection_decision,
             "similarity_threshold": {
-                "threshold": DEFAULT_SIMILARITY_THRESHOLD,
+                "threshold": active_threshold,
                 "top_dense_similarity": 0.0,
                 "passed": False,
                 "reason": "retrieval_or_model_unavailable",
@@ -360,7 +394,7 @@ def support_ask(payload: SupportAskRequest) -> SupportAskResponse:
             "harmful_content": harmful_decision,
             "prompt_injection": injection_decision,
             "similarity_threshold": {
-                "threshold": DEFAULT_SIMILARITY_THRESHOLD,
+                "threshold": active_threshold,
                 "top_dense_similarity": rag_result["top_dense_similarity"],
                 "passed": False,
             },
@@ -391,14 +425,18 @@ def support_ask(payload: SupportAskRequest) -> SupportAskResponse:
         )
         for doc in rag_result["retrieved_docs"]
     ]
+    similarity_meta = {
+        "threshold": active_threshold,
+        "top_dense_similarity": rag_result["top_dense_similarity"],
+        "passed": True,
+    }
+    if rag_result.get("is_greeting"):
+        similarity_meta["reason"] = "greeting_or_smalltalk"
+
     decisions = {
         "harmful_content": harmful_decision,
         "prompt_injection": injection_decision,
-        "similarity_threshold": {
-            "threshold": DEFAULT_SIMILARITY_THRESHOLD,
-            "top_dense_similarity": rag_result["top_dense_similarity"],
-            "passed": True,
-        },
+        "similarity_threshold": similarity_meta,
         "output_guard": {
             "applied": True,
             "modified": output_modified,

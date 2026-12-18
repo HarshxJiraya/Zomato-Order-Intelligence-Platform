@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+const apiUrl = (path) => `${API_BASE}${path}`;
+
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune"];
 
 const WEATHER_OPTIONS = [
@@ -70,6 +73,14 @@ const PRESETS = [
 ];
 
 const SAMPLE_QUESTIONS = [
+  {
+    label: "Greeting",
+    text: "Hi, hello!"
+  },
+  {
+    label: "Hinglish refund",
+    text: "Mera refund chahiye, kya process hai?"
+  },
   {
     label: "Refund timeline",
     text: "How long do refunds take for a cancelled order before restaurant acceptance?"
@@ -150,9 +161,9 @@ export default function App() {
   const refreshStatus = useCallback(async () => {
     try {
       const [hRes, iRes, mRes] = await Promise.all([
-        fetch("/health"),
-        fetch("/info"),
-        fetch("/metrics")
+        fetch(apiUrl("/health")),
+        fetch(apiUrl("/info")),
+        fetch(apiUrl("/metrics"))
       ]);
       if (hRes.ok) {
         const hJson = await hRes.json();
@@ -183,12 +194,12 @@ export default function App() {
         };
 
         const [etaRes, cancelRes] = await Promise.all([
-          fetch("/predict/eta", {
+          fetch(apiUrl("/predict/eta"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
           }),
-          fetch("/predict/cancel-risk", {
+          fetch(apiUrl("/predict/cancel-risk"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
@@ -256,11 +267,17 @@ export default function App() {
     setQuestion("");
 
     const entryId = Date.now();
+    const recentHistory = chatLog
+      .slice(-4)
+      .flatMap((entry) => [
+        { role: "user", content: entry.question },
+        { role: "assistant", content: entry.response.answer }
+      ]);
     try {
-      const res = await fetch("/support/ask", {
+      const res = await fetch(apiUrl("/support/ask"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: trimmed })
+        body: JSON.stringify({ question: trimmed, history: recentHistory })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(JSON.stringify(data.detail || data));
@@ -695,14 +712,19 @@ export default function App() {
               <div className="chat-stream">
                 {chatLog.length === 0 ? (
                   <div className="empty-chat">
-                    <strong>Ask a policy question or click a quick prompt above</strong>
+                    <strong>Say hi, ask in English/Hinglish, or click a quick prompt above</strong>
                     <p>
-                      Every query passes through harmful-content filtering, two-level prompt-injection detection, ChromaDB + cross-encoder retrieval, similarity gating (0.25), and output sanitization.
+                      Every query passes through harmful-content filtering, two-level prompt-injection detection, multilingual{" "}
+                      {modelInfo?.models?.support_assistant?.retriever || "hybrid"} retrieval, similarity gating (
+                      {modelInfo?.models?.support_assistant?.similarity_threshold ?? 0.695}), and output sanitization.
                     </p>
                   </div>
                 ) : (
                   chatLog.map((entry) => {
                     const isOpen = !!openTraceIds[entry.id];
+                    const isGreeting =
+                      entry.response.guardrail_decisions?.similarity_threshold?.reason ===
+                      "greeting_or_smalltalk";
                     return (
                       <div key={entry.id} className="chat-exchange">
                         <div className="bubble-user">{entry.question}</div>
@@ -713,7 +735,11 @@ export default function App() {
                                 entry.response.refused ? "band-high" : "band-low"
                               }`}
                             >
-                              {entry.response.refused ? "Refused by Guardrail" : "Grounded Answer"}
+                              {entry.response.refused
+                                ? "Refused by Guardrail"
+                                : isGreeting
+                                  ? "Greeting"
+                                  : "Grounded Answer"}
                             </span>
                             {entry.response.sources.length > 0 && (
                               <div className="source-pills">

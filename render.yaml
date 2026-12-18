@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: zomato-order-intel-api
+    runtime: python
+    plan: free
+    buildCommand: pip install --no-cache-dir -r requirements-render.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.10.19
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
+      - key: GROQ_API_KEY
+        sync: false
+      - key: EMBEDDING_PROVIDER
+        value: gemini
+      - key: GEMINI_EMBEDDING_MODEL
+        value: models/gemini-embedding-001
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: RAG_RETRIEVER
+        value: hybrid
+      - key: SIMILARITY_THRESHOLD
+        value: "0.695"
+      - key: CORS_ORIGINS
+        value: "*"
